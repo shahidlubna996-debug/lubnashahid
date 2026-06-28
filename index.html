@@ -301,9 +301,9 @@
     let levelUpMessageTimer = 0; // how long to show "LEVEL UP!" flash
 
     // Returns scaled values based on current level
-    function enemySpeed()     { return 2 + (level - 1) * 0.8; }
+    function enemySpeed()     { const l = Math.min(level, 15); return 2 + (l - 1) * 0.8; } // capped at level 15
     function spawnInterval()  { return Math.max(300, 1000 - (level - 1) * 150); } // faster spawns, min 300ms
-    function bulletCooldownNormal() { return Math.max(60, 250 - (level - 1) * 60); } // faster shooting each level
+    function bulletCooldownNormal() { const l = Math.min(level, 10); return Math.max(60, 250 - (l - 1) * 60); } // capped at level 10
 
     function checkLevelUp() {
       const newLevel = Math.floor(score / 100) + 1;
@@ -426,8 +426,20 @@
       powerUps.length = 0;
       boss = null;
       lastBossTime = 0;
+      megaAlien = null;
+      megaAlienLevel = 0;
+      megaBossGeneration = 0;
+      megaDiving = false;
+      nextDiveTime = 0;
+      bonusLivesTimer = 0;
+      escortBullets.length = 0;
       rapidFireActive = false;
       lastPowerUpTime = 0;
+      vShotActive = false;
+      starPowerUps.length = 0;
+      lastStarTime = 0;
+      heartPowerUps.length = 0;
+      lastHeartTime = 0;
       level = 1;
       levelUpMessageTimer = 0;
       ship.x = canvas.width / 2;
@@ -544,22 +556,34 @@
     }
 
     function updateEnemies(now) {
-      // Spawn rate scales with level
-      if (now - lastSpawnTime >= spawnInterval()) {
-        spawnEnemy();
-        lastSpawnTime = now;
+      // Suppress normal spawning while mega alien is on screen
+      if (!megaAlien) {
+        if (now - lastSpawnTime >= spawnInterval()) {
+          spawnEnemy();
+          lastSpawnTime = now;
+        }
+      } else {
+        lastSpawnTime = now; // keep timer fresh so no burst when alien dies
       }
 
       const speed = enemySpeed();
       for (let i = enemies.length - 1; i >= 0; i--) {
         const e = enemies[i];
-        e.y += speed;
 
-        // Horizontal drift + bounce off walls (level 2+)
-        if (e.vx !== 0) {
+        if (e.isBoss) {
+          // Purple minion — moves in its own fixed direction
           e.x += e.vx;
-          if (e.x <= 0)                      { e.x = 0;                      e.vx *= -1; }
+          e.y += e.vy !== undefined ? e.vy : 2;
+          // Bounce horizontally off walls
+          if (e.x <= 0)                         { e.x = 0;                         e.vx *= -1; }
           if (e.x >= canvas.width - ENEMY_SIZE) { e.x = canvas.width - ENEMY_SIZE; e.vx *= -1; }
+        } else {
+          e.y += speed;
+          if (e.vx !== 0) {
+            e.x += e.vx;
+            if (e.x <= 0)                         { e.x = 0;                         e.vx *= -1; }
+            if (e.x >= canvas.width - ENEMY_SIZE) { e.x = canvas.width - ENEMY_SIZE; e.vx *= -1; }
+          }
         }
 
         if (e.y > canvas.height) {
@@ -575,13 +599,79 @@
       }
     }
 
+    function drawMinionFace(ex, ey, hp, maxHp) {
+      const s  = ENEMY_SIZE;
+      const cx = ex + s / 2;
+      const cy = ey + s / 2;
+      const r  = s / 2;
+
+      ctx.save();
+
+      // Body — purple gradient oval
+      const bg = ctx.createRadialGradient(cx - 4, cy - 6, 2, cx, cy, r);
+      bg.addColorStop(0,   '#dd88ff');
+      bg.addColorStop(0.5, '#8800cc');
+      bg.addColorStop(1,   '#330044');
+      ctx.fillStyle   = bg;
+      ctx.shadowColor = '#cc00ff';
+      ctx.shadowBlur  = 10;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, r * 0.92, r * 0.96, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny horns
+      ctx.fillStyle   = '#cc00ff';
+      ctx.shadowBlur  = 6;
+      ctx.beginPath(); ctx.moveTo(cx - 9, ey + 3); ctx.lineTo(cx - 5, ey - 9); ctx.lineTo(cx - 1, ey + 2); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(cx + 9, ey + 3); ctx.lineTo(cx + 5, ey - 9); ctx.lineTo(cx + 1, ey + 2); ctx.closePath(); ctx.fill();
+
+      // Eyes — angry red
+      ctx.shadowColor = '#ff00ff';
+      ctx.shadowBlur  = 6;
+      ctx.fillStyle   = '#ffaa00';
+      ctx.beginPath(); ctx.ellipse(cx - 7, cy - 4, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + 7, cy - 4, 6, 4, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#220000';
+      ctx.beginPath(); ctx.ellipse(cx - 6, cy - 3, 3, 3.5, 0.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + 6, cy - 3, 3, 3.5,-0.2, 0, Math.PI * 2); ctx.fill();
+
+      // Angry brows
+      ctx.strokeStyle = '#220033';
+      ctx.lineWidth   = 2.5;
+      ctx.shadowBlur  = 0;
+      ctx.beginPath(); ctx.moveTo(cx - 13, cy - 9); ctx.lineTo(cx - 2, cy - 7); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + 13, cy - 9); ctx.lineTo(cx + 2, cy - 7); ctx.stroke();
+
+      // Fanged mouth
+      ctx.fillStyle = '#110000';
+      ctx.beginPath(); ctx.ellipse(cx, cy + 6, 9, 5, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffeecc';
+      [cx - 5, cx + 1].forEach(fx => {
+        ctx.beginPath(); ctx.moveTo(fx, cy + 4); ctx.lineTo(fx + 2, cy + 12); ctx.lineTo(fx + 5, cy + 4); ctx.closePath(); ctx.fill();
+      });
+
+      // HP bar
+      const hpFrac = hp / maxHp;
+      ctx.fillStyle = '#220033';
+      ctx.fillRect(ex, ey - 6, s, 4);
+      ctx.fillStyle = hpFrac > 0.5 ? '#cc44ff' : '#ff44ff';
+      ctx.fillRect(ex, ey - 6, s * hpFrac, 4);
+
+      ctx.restore();
+    }
+
     function drawEnemies() {
       ctx.save();
-      ctx.fillStyle = '#ff2222';
-      ctx.shadowColor = '#ff0000';
-      ctx.shadowBlur = 8;
       for (const e of enemies) {
-        ctx.fillRect(e.x, e.y, ENEMY_SIZE, ENEMY_SIZE);
+        if (e.isBoss) {
+          drawMinionFace(e.x, e.y, e.hp, e.maxHp || 5);
+        } else {
+          ctx.fillStyle   = '#ff2222';
+          ctx.shadowColor = '#ff0000';
+          ctx.shadowBlur  = 8;
+          ctx.fillRect(e.x, e.y, ENEMY_SIZE, ENEMY_SIZE);
+          ctx.shadowBlur  = 0;
+        }
       }
       ctx.restore();
     }
@@ -858,6 +948,648 @@
       });
     }
 
+    // --- Health Power-up (red heart, +10 lives, every 20 seconds) ---
+    const heartPowerUps      = [];
+    const HEART_RADIUS       = 14;
+    const HEART_SPEED        = 1.5;
+    const HEART_INTERVAL     = 20000; // ms
+    const HEART_LIVES_BONUS  = 10;
+    let lastHeartTime = 0;
+
+    function spawnHeartPowerUp() {
+      const x = HEART_RADIUS + Math.random() * (canvas.width - HEART_RADIUS * 2);
+      heartPowerUps.push({ x, y: -HEART_RADIUS, pulse: 0 });
+    }
+
+    function updateHeartPowerUps(now) {
+      if (now - lastHeartTime >= HEART_INTERVAL) {
+        spawnHeartPowerUp();
+        lastHeartTime = now;
+      }
+      for (let i = heartPowerUps.length - 1; i >= 0; i--) {
+        const h = heartPowerUps[i];
+        h.y += HEART_SPEED;
+        h.pulse += 0.1;
+        // Collection check
+        const dx = h.x - ship.x;
+        const dy = h.y - ship.y;
+        if (Math.sqrt(dx * dx + dy * dy) < HEART_RADIUS + ship.width / 2) {
+          heartPowerUps.splice(i, 1);
+          lives += HEART_LIVES_BONUS;
+          playHeartSound();
+          continue;
+        }
+        if (h.y > canvas.height + HEART_RADIUS) heartPowerUps.splice(i, 1);
+      }
+    }
+
+    // Draw a heart shape centred at (cx, cy)
+    function drawHeart(cx, cy, size) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + size * 0.3);
+      ctx.bezierCurveTo(cx,           cy - size * 0.1,
+                        cx - size,    cy - size * 0.1,
+                        cx - size,    cy - size * 0.5);
+      ctx.bezierCurveTo(cx - size,    cy - size * 1.1,
+                        cx,           cy - size * 1.1,
+                        cx,           cy - size * 0.5);
+      ctx.bezierCurveTo(cx,           cy - size * 1.1,
+                        cx + size,    cy - size * 1.1,
+                        cx + size,    cy - size * 0.5);
+      ctx.bezierCurveTo(cx + size,    cy - size * 0.1,
+                        cx,           cy - size * 0.1,
+                        cx,           cy + size * 0.3);
+      ctx.closePath();
+    }
+
+    function drawHeartPowerUps() {
+      ctx.save();
+      for (const h of heartPowerUps) {
+        const scale = 1 + Math.sin(h.pulse) * 0.08; // gentle heartbeat pulse
+        const glow  = 10 + Math.sin(h.pulse) * 5;
+        ctx.save();
+        ctx.translate(h.x, h.y);
+        ctx.scale(scale, scale);
+
+        // Glow
+        ctx.shadowColor = '#ff0044';
+        ctx.shadowBlur  = glow;
+
+        // Heart fill — bright red gradient
+        const grad = ctx.createRadialGradient(-2, -6, 2, 0, 0, HEART_RADIUS);
+        grad.addColorStop(0,   '#ff6688');
+        grad.addColorStop(0.5, '#ee0033');
+        grad.addColorStop(1,   '#880022');
+        ctx.fillStyle = grad;
+        drawHeart(0, 0, HEART_RADIUS * 0.72);
+        ctx.fill();
+
+        // Highlight glint
+        ctx.fillStyle  = 'rgba(255,200,210,0.55)';
+        ctx.shadowBlur = 0;
+        ctx.beginPath();
+        ctx.ellipse(-4, -7, 4, 3, -0.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function playHeartSound() {
+      // Warm two-note "life gained" chime
+      [523.25, 659.25].forEach((freq, i) => {
+        const osc  = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime + i * 0.12);
+        gain.gain.setValueAtTime(0.3, audioCtx.currentTime + i * 0.12);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + i * 0.12 + 0.3);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(audioCtx.currentTime + i * 0.12);
+        osc.stop(audioCtx.currentTime + i * 0.12 + 0.32);
+      });
+    }
+
+    // --- Mega Alien Enemy (appears on levels 10, 20, 30, …) ---
+    const MEGA_SIZE           = 110;
+    const MEGA_BASE_HP        = 50;    // doubles each generation
+    const MEGA_SPEED_Y        = 0.5;
+    const MEGA_BASE_CHASE     = 1.8;   // doubles each generation
+    const MEGA_BASE_DIVE      = 2.2;   // doubles each generation
+    const MEGA_SPAWN_INTERVAL = 3000;
+    const MEGA_POINTS         = 200;
+    const MEGA_SETTLED_Y      = 55;
+    const MEGA_MAX_HP         = MEGA_BASE_HP; // alias used in drawMegaAlien HP bar
+
+    let megaAlien          = null;
+    let megaAlienLevel     = 0;
+    let megaBossGeneration = 0;   // increments each time the boss appears
+    let lastMinionSpawn    = 0;
+    let megaDiving         = false;
+    let megaDiveTarget     = 0;
+    let nextDiveTime       = 0;
+    let bonusLivesTimer    = 0;   // frames to show "+10 LIVES!" banner
+
+    // Scaled stats for current generation
+    function megaCurrentHP()     { return MEGA_BASE_HP    * Math.pow(2, megaBossGeneration); }
+    function megaCurrentChase()  { return MEGA_BASE_CHASE * Math.pow(2, megaBossGeneration); }
+    function megaCurrentDive()   { return MEGA_BASE_DIVE  * Math.pow(2, megaBossGeneration); }
+    function megaMinionHP()      { return 5               * Math.pow(2, megaBossGeneration); }
+    function megaCurrentMaxHP()  { return megaCurrentHP(); } // for HP bar ratio
+
+    function isMegaAlienLevel() {
+      return level >= 10 && level % 10 === 0;
+    }
+
+    // Escort ship bullet pool (fired by escort ships at the player)
+    const escortBullets = [];
+    const ESCORT_BULLET_SPEED = 4;
+    const ESCORT_SHOOT_INTERVAL = 1800; // ms between each escort's shots
+
+    function spawnMegaAlien() {
+      const x = canvas.width / 2 - MEGA_SIZE / 2;
+      megaBossGeneration++;
+      megaAlien = {
+        x, y: -MEGA_SIZE,
+        hp: megaCurrentHP(),
+        pulse: 0,
+        // Two escort ships — positioned left and right of the boss
+        escorts: [
+          { offsetX: -100, hp: 15, maxHp: 15, lastShot: 0, destroyed: false },
+          { offsetX:  100, hp: 15, maxHp: 15, lastShot: 0, destroyed: false },
+        ]
+      };
+      megaAlienLevel = level;
+      megaDiving     = false;
+      enemies.length = 0;
+      escortBullets.length = 0;
+    }
+
+    function updateMegaAlien(now) {
+      if (!megaAlien && isMegaAlienLevel() && megaAlienLevel !== level) {
+        spawnMegaAlien();
+        lastMinionSpawn = now;
+        nextDiveTime    = now + 4000;
+      }
+      if (!megaAlien) return;
+
+      megaAlien.pulse += 0.05;
+
+      // Phase 1: fast entry
+      if (megaAlien.y < MEGA_SETTLED_Y) {
+        megaAlien.y += MEGA_SPEED_Y * 3;
+        return;
+      }
+
+      // Phase 2: chase + dive
+      const targetX = ship.x - MEGA_SIZE / 2;
+      const dx      = targetX - megaAlien.x;
+      const chase   = megaCurrentChase();
+      const dive    = megaCurrentDive();
+
+      if (!megaDiving) {
+        if (Math.abs(dx) > 2) megaAlien.x += Math.sign(dx) * chase;
+        megaAlien.x = Math.max(0, Math.min(canvas.width - MEGA_SIZE, megaAlien.x));
+        if (now >= nextDiveTime) {
+          megaDiving     = true;
+          megaDiveTarget = ship.x;
+        }
+      } else {
+        const ddx = (megaDiveTarget - MEGA_SIZE / 2) - megaAlien.x;
+        if (Math.abs(ddx) > 3) megaAlien.x += Math.sign(ddx) * dive * 1.5;
+        megaAlien.y += dive;
+        if (megaAlien.y > MEGA_SETTLED_Y + 200) {
+          megaDiving   = false;
+          nextDiveTime = now + Math.max(1500, 3500 - megaBossGeneration * 400); // shorter intervals each gen
+        }
+      }
+
+      if (!megaDiving && megaAlien.y > MEGA_SETTLED_Y) megaAlien.y -= MEGA_SPEED_Y * 2;
+
+      // === ESCORT SHIPS — follow boss, shoot at player ===
+      const ESCORT_SIZE = 38;
+      megaAlien.escorts.forEach(esc => {
+        if (esc.destroyed) return;
+        // Stay anchored relative to boss
+        const ex = megaAlien.x + MEGA_SIZE / 2 + esc.offsetX - ESCORT_SIZE / 2;
+        const ey = megaAlien.y + MEGA_SIZE / 2 - ESCORT_SIZE / 2;
+        esc.drawX = ex;
+        esc.drawY = ey;
+
+        // Shoot a bullet toward player every ESCORT_SHOOT_INTERVAL ms
+        if (now - esc.lastShot >= ESCORT_SHOOT_INTERVAL) {
+          const bx = ex + ESCORT_SIZE / 2;
+          const by = ey + ESCORT_SIZE;
+          // Aim toward player
+          const adx  = ship.x - bx;
+          const ady  = ship.y - by;
+          const dist = Math.sqrt(adx * adx + ady * ady) || 1;
+          escortBullets.push({
+            x: bx, y: by,
+            vx: (adx / dist) * ESCORT_BULLET_SPEED,
+            vy: (ady / dist) * ESCORT_BULLET_SPEED,
+          });
+          esc.lastShot = now;
+        }
+      });
+
+      // Move escort bullets
+      for (let i = escortBullets.length - 1; i >= 0; i--) {
+        const eb = escortBullets[i];
+        eb.x += eb.vx;
+        eb.y += eb.vy;
+        // Hit player — lose a life
+        const pdx = eb.x - ship.x;
+        const pdy = eb.y - ship.y;
+        if (Math.sqrt(pdx * pdx + pdy * pdy) < ship.width / 2 + 5) {
+          escortBullets.splice(i, 1);
+          lives--;
+          playLoseLifeSound();
+          if (lives <= 0) { lives = 0; gameOver = true; playGameOverSound(); }
+          continue;
+        }
+        if (eb.x < 0 || eb.x > canvas.width || eb.y < 0 || eb.y > canvas.height) {
+          escortBullets.splice(i, 1);
+        }
+      }
+
+      // Minion spawning — 4 per wave in different directions
+      if (now - lastMinionSpawn >= MEGA_SPAWN_INTERVAL) {
+        const mcx = megaAlien.x + MEGA_SIZE / 2;
+        const mcy = megaAlien.y + MEGA_SIZE;
+        const spd = 1.5 + (megaBossGeneration - 1) * 0.5; // minions get faster each gen
+        [
+          { vx: -2.0, vy: spd },
+          { vx:  2.0, vy: spd },
+          { vx: -0.5, vy: spd + 1 },
+          { vx:  0.5, vy: spd + 1 },
+        ].forEach(({ vx, vy }) => {
+          enemies.push({
+            x: mcx - ENEMY_SIZE / 2, y: mcy,
+            vx, vy,
+            isBoss: true,
+            hp: megaMinionHP(),
+            maxHp: megaMinionHP(),
+          });
+        });
+        lastMinionSpawn = now;
+      }
+
+      if (megaAlien.y > canvas.height) {
+        lives -= 5;
+        playLoseLifeSound();
+        megaAlien = null;
+        if (lives <= 0) { lives = 0; gameOver = true; playGameOverSound(); }
+      }
+    }
+
+    function drawEscortShips() {
+      if (!megaAlien) return;
+      const S = 38;
+      megaAlien.escorts.forEach(esc => {
+        if (esc.destroyed) return;
+        const ex = esc.drawX, ey = esc.drawY;
+        if (ex === undefined) return;
+        const cx = ex + S / 2;
+        ctx.save();
+
+        // Engine glow
+        ctx.fillStyle = 'rgba(255,60,0,0.6)';
+        ctx.beginPath();
+        ctx.ellipse(cx, ey + S + 6, 6, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Fuselage — dark red/orange enemy fighter
+        const fg = ctx.createLinearGradient(cx - 10, ey, cx + 10, ey + S);
+        fg.addColorStop(0,   '#ff8844');
+        fg.addColorStop(0.4, '#cc2200');
+        fg.addColorStop(1,   '#440000');
+        ctx.fillStyle   = fg;
+        ctx.shadowColor = '#ff4400';
+        ctx.shadowBlur  = 12;
+        ctx.beginPath();
+        ctx.moveTo(cx,      ey + 2);       // nose tip (pointing DOWN — enemy)
+        ctx.lineTo(cx + 8,  ey + S * 0.4);
+        ctx.lineTo(cx + 10, ey + S - 4);
+        ctx.lineTo(cx,      ey + S - 10);
+        ctx.lineTo(cx - 10, ey + S - 4);
+        ctx.lineTo(cx - 8,  ey + S * 0.4);
+        ctx.closePath();
+        ctx.fill();
+
+        // Swept wings
+        const wg = ctx.createLinearGradient(cx - 30, ey + 16, cx, ey + 10);
+        wg.addColorStop(0, '#330000');
+        wg.addColorStop(1, '#aa3300');
+        ctx.fillStyle = wg;
+        ctx.shadowBlur = 6;
+        // Left wing
+        ctx.beginPath();
+        ctx.moveTo(cx - 5,  ey + 14);
+        ctx.lineTo(cx - 32, ey + 26);
+        ctx.lineTo(cx - 26, ey + 34);
+        ctx.lineTo(cx - 8,  ey + S - 6);
+        ctx.closePath(); ctx.fill();
+        // Right wing
+        ctx.beginPath();
+        ctx.moveTo(cx + 5,  ey + 14);
+        ctx.lineTo(cx + 32, ey + 26);
+        ctx.lineTo(cx + 26, ey + 34);
+        ctx.lineTo(cx + 8,  ey + S - 6);
+        ctx.closePath(); ctx.fill();
+
+        // Cockpit
+        ctx.fillStyle = 'rgba(255,100,0,0.8)';
+        ctx.shadowBlur = 4;
+        ctx.beginPath();
+        ctx.ellipse(cx, ey + 14, 5, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // HP bar
+        const hpFrac = esc.hp / esc.maxHp;
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#330000';
+        ctx.fillRect(ex, ey - 6, S, 4);
+        ctx.fillStyle = hpFrac > 0.5 ? '#ff6600' : '#ff2200';
+        ctx.fillRect(ex, ey - 6, S * hpFrac, 4);
+
+        ctx.restore();
+      });
+    }
+
+    function drawEscortBullets() {
+      if (!escortBullets.length) return;
+      ctx.save();
+      ctx.fillStyle   = '#ff4400';
+      ctx.shadowColor = '#ff2200';
+      ctx.shadowBlur  = 8;
+      for (const eb of escortBullets) {
+        ctx.beginPath();
+        ctx.arc(eb.x, eb.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawBonusLivesBanner() {
+      if (bonusLivesTimer <= 0) return;
+      const alpha = Math.min(1, bonusLivesTimer / 40);
+      ctx.save();
+      ctx.globalAlpha  = alpha;
+      ctx.font         = 'bold 54px Arial';
+      ctx.textAlign    = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.shadowColor  = '#ff4488';
+      ctx.shadowBlur   = 24;
+      ctx.fillStyle    = '#ff88bb';
+      ctx.fillText('❤️ +10 LIVES!', canvas.width / 2, canvas.height / 2 - 30);
+      ctx.font         = 'bold 22px Arial';
+      ctx.fillStyle    = '#ffffff';
+      ctx.shadowBlur   = 8;
+      ctx.fillText('Boss defeated!', canvas.width / 2, canvas.height / 2 + 34);
+      ctx.globalAlpha  = 1;
+      ctx.restore();
+      bonusLivesTimer--;
+    }
+
+    function drawMegaAlien() {
+      if (!megaAlien) return;
+      const { x, y, hp, pulse } = megaAlien;
+      const cx = x + MEGA_SIZE / 2;
+      const cy = y + MEGA_SIZE / 2;
+      const r  = MEGA_SIZE / 2;
+
+      ctx.save();
+
+      // === WILD HAIR (drawn behind face) ===
+      ctx.strokeStyle = '#3a1a00';
+      ctx.lineWidth = 4;
+      const hairStrands = [
+        [-50,-10,-70, 40], [-42,-5,-60, 55], [-35, 0,-55, 70],
+        [-28, 5,-40, 80], [-20, 8,-28, 85], [-10,10,-12, 88],
+        [ 50,-10, 70, 40], [ 42,-5, 60, 55], [ 35, 0, 55, 70],
+        [ 28, 5, 40, 80], [ 20, 8, 28, 85], [ 10,10, 12, 88],
+        [-45, 30,-75, 90], [-38, 40,-65,105], [-25, 50,-40,115],
+        [ 45, 30, 75, 90], [ 38, 40, 65,105], [ 25, 50, 40,115],
+      ];
+      const wave = Math.sin(pulse * 1.5) * 4;
+      hairStrands.forEach(([sx, sy, ex, ey], i) => {
+        const c = i % 2 === 0 ? '#4a2000' : '#6b3510';
+        ctx.strokeStyle = c;
+        ctx.lineWidth = 2 + Math.random() * 2;
+        ctx.beginPath();
+        ctx.moveTo(cx + sx, cy + sy);
+        ctx.bezierCurveTo(
+          cx + sx * 1.3, cy + sy + 20 + wave,
+          cx + ex * 0.9, cy + ey - 15 - wave,
+          cx + ex, cy + ey
+        );
+        ctx.stroke();
+      });
+
+      // === FACE BASE — red oval ===
+      const faceGlow = 8 + Math.sin(pulse) * 4;
+      ctx.shadowColor = '#ff0000';
+      ctx.shadowBlur  = faceGlow;
+      const faceGrad = ctx.createRadialGradient(cx - 8, cy - 15, 8, cx, cy, r * 0.95);
+      faceGrad.addColorStop(0,   '#ff3a1a');
+      faceGrad.addColorStop(0.5, '#cc1000');
+      faceGrad.addColorStop(1,   '#7a0000');
+      ctx.fillStyle = faceGrad;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 5, r * 0.82, r * 0.95, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // === TWO RED HORNS ===
+      ctx.shadowColor = '#aa0000';
+      ctx.shadowBlur  = 10;
+      ctx.fillStyle   = '#cc0000';
+      // Left horn
+      ctx.beginPath();
+      ctx.moveTo(cx - 28, y + 8);
+      ctx.lineTo(cx - 18, y - 38);
+      ctx.lineTo(cx - 8,  y + 4);
+      ctx.closePath(); ctx.fill();
+      // Right horn
+      ctx.beginPath();
+      ctx.moveTo(cx + 28, y + 8);
+      ctx.lineTo(cx + 18, y - 38);
+      ctx.lineTo(cx + 8,  y + 4);
+      ctx.closePath(); ctx.fill();
+      // Horn highlights
+      ctx.fillStyle = '#ff4444';
+      ctx.beginPath(); ctx.ellipse(cx - 20, y - 10, 3, 14, -0.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + 20, y - 10, 3, 14,  0.2, 0, Math.PI * 2); ctx.fill();
+
+      // === FOREHEAD RIDGES ===
+      ctx.shadowBlur  = 0;
+      ctx.fillStyle   = '#990000';
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath();
+        ctx.ellipse(cx + i * 20, y + 20, 10, 6, i * 0.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // === EYES — golden/orange with dark pupils & blue outline ===
+      const eyeY   = cy - 10;
+      const eyeOff = 26;
+
+      // Blue eye socket outline
+      ctx.fillStyle   = '#0044cc';
+      ctx.shadowColor = '#0066ff';
+      ctx.shadowBlur  = 6;
+      ctx.beginPath(); ctx.ellipse(cx - eyeOff, eyeY, 20, 15, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + eyeOff, eyeY, 20, 15, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Golden iris
+      ctx.shadowBlur  = 0;
+      ctx.fillStyle   = '#cc8800';
+      ctx.beginPath(); ctx.ellipse(cx - eyeOff, eyeY, 16, 12, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + eyeOff, eyeY, 16, 12, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Dark slit pupils
+      ctx.fillStyle = '#111100';
+      ctx.beginPath(); ctx.ellipse(cx - eyeOff + 2, eyeY + 2, 7, 10, 0.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + eyeOff - 2, eyeY + 2, 7, 10,-0.2, 0, Math.PI * 2); ctx.fill();
+
+      // Eye glints
+      ctx.fillStyle = 'rgba(255,255,200,0.8)';
+      ctx.beginPath(); ctx.arc(cx - eyeOff - 5, eyeY - 4, 3, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx + eyeOff - 5, eyeY - 4, 3, 0, Math.PI * 2); ctx.fill();
+
+      // === BLACK ANGULAR EYEBROWS ===
+      ctx.fillStyle   = '#111100';
+      ctx.shadowColor = '#000000';
+      ctx.shadowBlur  = 4;
+      // Left brow — thick angular wedge slanting down toward centre
+      ctx.beginPath();
+      ctx.moveTo(cx - eyeOff - 18, eyeY - 18);
+      ctx.lineTo(cx - eyeOff + 14, eyeY - 10);
+      ctx.lineTo(cx - eyeOff + 12, eyeY - 4);
+      ctx.lineTo(cx - eyeOff - 20, eyeY - 12);
+      ctx.closePath(); ctx.fill();
+      // Right brow
+      ctx.beginPath();
+      ctx.moveTo(cx + eyeOff + 18, eyeY - 18);
+      ctx.lineTo(cx + eyeOff - 14, eyeY - 10);
+      ctx.lineTo(cx + eyeOff - 12, eyeY - 4);
+      ctx.lineTo(cx + eyeOff + 20, eyeY - 12);
+      ctx.closePath(); ctx.fill();
+
+      // === NOSE — broad flat oni nose ===
+      ctx.shadowBlur = 0;
+      ctx.fillStyle  = '#bb0000';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 12, 14, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Nostrils
+      ctx.fillStyle = '#660000';
+      ctx.beginPath(); ctx.ellipse(cx - 7, cy + 14, 5, 4, -0.3, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + 7, cy + 14, 5, 4,  0.3, 0, Math.PI * 2); ctx.fill();
+
+      // === SNARLING MOUTH ===
+      const mouthY = cy + 30;
+      // Open black mouth cavity
+      ctx.fillStyle = '#110000';
+      ctx.beginPath();
+      ctx.ellipse(cx, mouthY + 4, 32, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Upper lip
+      ctx.fillStyle = '#aa0000';
+      ctx.beginPath();
+      ctx.moveTo(cx - 34, mouthY - 4);
+      ctx.quadraticCurveTo(cx, mouthY - 14, cx + 34, mouthY - 4);
+      ctx.quadraticCurveTo(cx, mouthY + 2, cx - 34, mouthY - 4);
+      ctx.fill();
+
+      // Lower lip / chin bulge
+      ctx.fillStyle = '#cc1100';
+      ctx.beginPath();
+      ctx.moveTo(cx - 30, mouthY + 10);
+      ctx.quadraticCurveTo(cx, mouthY + 22, cx + 30, mouthY + 10);
+      ctx.quadraticCurveTo(cx, mouthY + 14, cx - 30, mouthY + 10);
+      ctx.fill();
+
+      // Large protruding FANGS (2 big upper, 3 lower irregular)
+      ctx.fillStyle   = '#ffe8b0';
+      ctx.shadowColor = '#ffdd88';
+      ctx.shadowBlur  = 4;
+      // Upper fangs
+      [cx - 14, cx + 14].forEach(fx => {
+        ctx.beginPath();
+        ctx.moveTo(fx - 6, mouthY - 2);
+        ctx.lineTo(fx,     mouthY + 18);
+        ctx.lineTo(fx + 6, mouthY - 2);
+        ctx.closePath(); ctx.fill();
+      });
+      // Lower fangs (shorter)
+      [cx - 20, cx, cx + 20].forEach(fx => {
+        ctx.beginPath();
+        ctx.moveTo(fx - 5, mouthY + 12);
+        ctx.lineTo(fx,     mouthY - 4);
+        ctx.lineTo(fx + 5, mouthY + 12);
+        ctx.closePath(); ctx.fill();
+      });
+
+      // === CHEEK HIGHLIGHTS ===
+      ctx.shadowBlur = 0;
+      ctx.fillStyle  = 'rgba(255,80,20,0.25)';
+      ctx.beginPath(); ctx.ellipse(cx - 38, cy + 5, 14, 10, -0.3, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx + 38, cy + 5, 14, 10,  0.3, 0, Math.PI * 2); ctx.fill();
+
+      // === HEALTH BAR ===
+      const barW  = MEGA_SIZE + 30;
+      const barH  = 9;
+      const barX  = x - 15;
+      const barYp = y - 22;
+      ctx.fillStyle   = '#2a0000';
+      ctx.fillRect(barX, barYp, barW, barH);
+      const hpR  = hp / megaCurrentMaxHP();
+      ctx.fillStyle   = hpR > 0.5 ? '#ff4400' : hpR > 0.25 ? '#ff9900' : '#ff2200';
+      ctx.fillRect(barX, barYp, barW * hpR, barH);
+      ctx.strokeStyle = '#ff6644';
+      ctx.lineWidth   = 1.5;
+      ctx.strokeRect(barX, barYp, barW, barH);
+      ctx.fillStyle    = '#ffffff';
+      ctx.font         = 'bold 11px Arial';
+      ctx.textAlign    = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('👹 ONI  ' + hp + ' / ' + megaCurrentMaxHP(), cx, barYp - 3);
+
+      ctx.restore();
+    }
+
+    function checkMegaAlienCollisions() {
+      if (!megaAlien) return;
+      const ESCORT_SIZE = 38;
+
+      // Check bullets vs escort ships first
+      for (let bi = bullets.length - 1; bi >= 0; bi--) {
+        const b = bullets[bi];
+        let hit = false;
+        megaAlien.escorts.forEach(esc => {
+          if (esc.destroyed || hit) return;
+          if (b.x >= esc.drawX && b.x <= esc.drawX + ESCORT_SIZE &&
+              b.y >= esc.drawY && b.y <= esc.drawY + ESCORT_SIZE) {
+            hit = true;
+            esc.hp--;
+            if (esc.hp <= 0) {
+              esc.destroyed = true;
+              spawnParticles(esc.drawX + ESCORT_SIZE / 2, esc.drawY + ESCORT_SIZE / 2);
+              playExplosionSound();
+              score += 30;
+              checkLevelUp();
+            }
+          }
+        });
+        if (hit) { bullets.splice(bi, 1); continue; }
+
+        // Check bullet vs mega boss body
+        if (
+          b.x >= megaAlien.x && b.x <= megaAlien.x + MEGA_SIZE &&
+          b.y >= megaAlien.y && b.y <= megaAlien.y + MEGA_SIZE
+        ) {
+          bullets.splice(bi, 1);
+          megaAlien.hp--;
+          if (megaAlien.hp <= 0) {
+            spawnParticles(megaAlien.x + MEGA_SIZE / 2, megaAlien.y + MEGA_SIZE / 2, true);
+            playExplosionSound();
+            score += MEGA_POINTS;
+            checkLevelUp();
+            // Bonus lives reward
+            lives += 10;
+            bonusLivesTimer = 180; // show banner for ~3 seconds
+            megaAlien = null;
+            escortBullets.length = 0;
+          }
+          break;
+        }
+      }
+    }
+
     // --- Collision detection ---
     function checkCollisions() {
       for (let bi = bullets.length - 1; bi >= 0; bi--) {
@@ -869,11 +1601,23 @@
             b.y >= e.y && b.y <= e.y + ENEMY_SIZE
           ) {
             bullets.splice(bi, 1);
-            enemies.splice(ei, 1);
-            score += 10;
-            checkLevelUp();
-            playExplosionSound();
-            spawnParticles(e.x + ENEMY_SIZE / 2, e.y + ENEMY_SIZE / 2);
+            if (e.isBoss) {
+              // Purple minion needs multiple hits
+              e.hp--;
+              if (e.hp <= 0) {
+                enemies.splice(ei, 1);
+                score += 20;
+                checkLevelUp();
+                playExplosionSound();
+                spawnParticles(e.x + ENEMY_SIZE / 2, e.y + ENEMY_SIZE / 2);
+              }
+            } else {
+              enemies.splice(ei, 1);
+              score += 10;
+              checkLevelUp();
+              playExplosionSound();
+              spawnParticles(e.x + ENEMY_SIZE / 2, e.y + ENEMY_SIZE / 2);
+            }
             break;
           }
         }
@@ -889,27 +1633,151 @@
     }
 
     function drawShip() {
-      const { x, y, width, height } = ship;
+      const { x, y } = ship;
       ctx.save();
 
-      // Cyan/blue triangle pointing upward
+      // Engine glow — pulsing exhaust under the ship
+      const exhaustPulse = 0.6 + 0.4 * Math.sin(Date.now() * 0.015);
+      const exhaustGrad = ctx.createRadialGradient(x, y + 28, 2, x, y + 28, 22 * exhaustPulse);
+      exhaustGrad.addColorStop(0,   'rgba(0,220,255,0.95)');
+      exhaustGrad.addColorStop(0.4, 'rgba(0,100,255,0.5)');
+      exhaustGrad.addColorStop(1,   'rgba(0,0,180,0)');
+      ctx.fillStyle = exhaustGrad;
       ctx.beginPath();
-      ctx.moveTo(x, y - height / 2);           // tip (top center)
-      ctx.lineTo(x - width / 2, y + height / 2); // bottom-left
-      ctx.lineTo(x + width / 2, y + height / 2); // bottom-right
-      ctx.closePath();
-
-      // Gradient fill: bright cyan core fading to deep blue
-      const grad = ctx.createLinearGradient(x, y - height / 2, x, y + height / 2);
-      grad.addColorStop(0, '#00eeff');
-      grad.addColorStop(1, '#0044cc');
-      ctx.fillStyle = grad;
+      ctx.ellipse(x, y + 30, 10 * exhaustPulse, 18 * exhaustPulse, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Subtle cyan outline
-      ctx.strokeStyle = '#00eeff';
-      ctx.lineWidth = 1.5;
+      // === MAIN FUSELAGE — sleek pointed body ===
+      const fuseGrad = ctx.createLinearGradient(x - 14, y - 24, x + 14, y + 22);
+      fuseGrad.addColorStop(0,   '#c8eeff');
+      fuseGrad.addColorStop(0.3, '#2288cc');
+      fuseGrad.addColorStop(0.7, '#0044aa');
+      fuseGrad.addColorStop(1,   '#001844');
+      ctx.fillStyle   = fuseGrad;
+      ctx.shadowColor = '#00ccff';
+      ctx.shadowBlur  = 14;
+      ctx.beginPath();
+      ctx.moveTo(x,      y - 26);   // sharp nose tip
+      ctx.lineTo(x + 5,  y - 14);
+      ctx.lineTo(x + 13, y + 4);
+      ctx.lineTo(x + 10, y + 22);
+      ctx.lineTo(x,      y + 16);
+      ctx.lineTo(x - 10, y + 22);
+      ctx.lineTo(x - 13, y + 4);
+      ctx.lineTo(x - 5,  y - 14);
+      ctx.closePath();
+      ctx.fill();
+
+      // Fuselage centre stripe
+      ctx.strokeStyle = '#66ddff';
+      ctx.lineWidth   = 1.5;
+      ctx.shadowBlur  = 6;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 22);
+      ctx.lineTo(x, y + 14);
       ctx.stroke();
+
+      // === SWEPT WINGS ===
+      const wingGrad = ctx.createLinearGradient(x - 44, y + 10, x, y);
+      wingGrad.addColorStop(0,   '#001133');
+      wingGrad.addColorStop(0.5, '#1155aa');
+      wingGrad.addColorStop(1,   '#44aadd');
+      ctx.fillStyle   = wingGrad;
+      ctx.shadowColor = '#0088ff';
+      ctx.shadowBlur  = 10;
+      // Left wing
+      ctx.beginPath();
+      ctx.moveTo(x - 6,  y);
+      ctx.lineTo(x - 44, y + 20);
+      ctx.lineTo(x - 36, y + 28);
+      ctx.lineTo(x - 10, y + 22);
+      ctx.closePath(); ctx.fill();
+      // Right wing
+      ctx.beginPath();
+      ctx.moveTo(x + 6,  y);
+      ctx.lineTo(x + 44, y + 20);
+      ctx.lineTo(x + 36, y + 28);
+      ctx.lineTo(x + 10, y + 22);
+      ctx.closePath(); ctx.fill();
+
+      // Wing leading edge highlight
+      ctx.strokeStyle = '#88ddff';
+      ctx.lineWidth   = 1;
+      ctx.beginPath(); ctx.moveTo(x - 6, y); ctx.lineTo(x - 44, y + 20); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x + 6, y); ctx.lineTo(x + 44, y + 20); ctx.stroke();
+
+      // === SMALL CANARD FINS (front stabilisers) ===
+      ctx.fillStyle = '#1166bb';
+      ctx.shadowBlur = 5;
+      // Left canard
+      ctx.beginPath();
+      ctx.moveTo(x - 7,  y - 10);
+      ctx.lineTo(x - 22, y - 2);
+      ctx.lineTo(x - 18, y + 4);
+      ctx.lineTo(x - 8,  y - 2);
+      ctx.closePath(); ctx.fill();
+      // Right canard
+      ctx.beginPath();
+      ctx.moveTo(x + 7,  y - 10);
+      ctx.lineTo(x + 22, y - 2);
+      ctx.lineTo(x + 18, y + 4);
+      ctx.lineTo(x + 8,  y - 2);
+      ctx.closePath(); ctx.fill();
+
+      // === DUAL ENGINE PODS ===
+      ctx.shadowColor = '#00aaff';
+      ctx.shadowBlur  = 8;
+      ctx.fillStyle   = '#0a2244';
+      [-14, 14].forEach(ox => {
+        // Pod body
+        ctx.beginPath();
+        ctx.roundRect(x + ox - 5, y + 14, 10, 14, 3);
+        ctx.fill();
+        // Pod nozzle ring
+        ctx.strokeStyle = '#2288ff';
+        ctx.lineWidth   = 2;
+        ctx.beginPath();
+        ctx.ellipse(x + ox, y + 28, 5, 3, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        // Nozzle inner glow
+        ctx.fillStyle = `rgba(0,${Math.floor(180 * exhaustPulse)},255,0.9)`;
+        ctx.beginPath();
+        ctx.ellipse(x + ox, y + 28, 3, 2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0a2244'; // reset for next pod
+      });
+
+      // === COCKPIT CANOPY ===
+      ctx.shadowColor = '#aaeeff';
+      ctx.shadowBlur  = 8;
+      const canopyGrad = ctx.createRadialGradient(x - 3, y - 16, 1, x, y - 10, 9);
+      canopyGrad.addColorStop(0,   'rgba(200,240,255,0.95)');
+      canopyGrad.addColorStop(0.5, 'rgba(0,160,220,0.7)');
+      canopyGrad.addColorStop(1,   'rgba(0,40,100,0.85)');
+      ctx.fillStyle = canopyGrad;
+      ctx.beginPath();
+      ctx.ellipse(x, y - 10, 7, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Canopy glint
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.ellipse(x - 2, y - 15, 2.5, 4, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // === WEAPON HARDPOINTS (small gun barrels) ===
+      ctx.fillStyle   = '#223344';
+      ctx.shadowColor = '#00ffff';
+      ctx.shadowBlur  = 4;
+      [-20, 20].forEach(ox => {
+        ctx.fillRect(x + ox - 1.5, y - 4, 3, 12);
+        // Barrel tip glow
+        ctx.fillStyle = '#00ffff';
+        ctx.beginPath();
+        ctx.arc(x + ox, y - 4, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#223344';
+      });
 
       ctx.restore();
     }
@@ -934,10 +1802,13 @@
       updateBullets();
       updateEnemies(now);
       updateBoss(now);
+      updateMegaAlien(now);
       updatePowerUps(now);
       updateStarPowerUps(now);
+      updateHeartPowerUps(now);
       checkCollisions();
       checkBossCollisions();
+      checkMegaAlienCollisions();
       updateParticles();
     }
 
@@ -955,15 +1826,22 @@
       drawStars();
       drawParticles();
       drawPowerUps(now);
+      drawStarPowerUps();
+      drawHeartPowerUps();
       drawBullets();
       drawEnemies();
       drawBoss();
+      drawEscortBullets();
+      drawEscortShips();
+      drawMegaAlien();
       drawShip();
       drawScore();
       drawLives();
       drawLevel();
       drawRapidFireHUD(now);
+      drawVShotHUD(now);
       drawLevelUpFlash();
+      drawBonusLivesBanner();
 
       requestAnimationFrame(gameLoop);
     }
